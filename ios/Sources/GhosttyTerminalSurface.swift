@@ -4,12 +4,12 @@ import SwiftUI
 import UIKit
 
 #if DEBUG
-private let cmxGhosttySurfaceLogger = Logger(
+nonisolated private let cmxGhosttySurfaceLogger = Logger(
     subsystem: Bundle.main.bundleIdentifier ?? "dev.cmux.ios",
     category: "ghostty-surface"
 )
 
-private func cmuxDebugLog(_ message: String) {
+nonisolated private func cmuxDebugLog(_ message: String) {
     cmxGhosttySurfaceLogger.debug("\(message, privacy: .public)")
 }
 #endif
@@ -386,7 +386,7 @@ private enum TerminalHardwareKeyResolver {
     }
 }
 
-private func cmuxHarnessReadClipboardCallback(
+nonisolated private func cmuxHarnessReadClipboardCallback(
     _ userdata: UnsafeMutableRawPointer?,
     _ location: ghostty_clipboard_e,
     _ state: UnsafeMutableRawPointer?
@@ -798,23 +798,23 @@ private enum GhosttySurfaceDisposer {
 
 private final class GhosttySurfaceOutputGate: @unchecked Sendable {
     private let lock = NSLock()
-    private var generation: UInt64 = 0
+    nonisolated(unsafe) private var generation: UInt64 = 0
 
-    func current() -> UInt64 {
+    nonisolated func current() -> UInt64 {
         lock.lock()
         defer { lock.unlock() }
         return generation
     }
 
     @discardableResult
-    func advance() -> UInt64 {
+    nonisolated func advance() -> UInt64 {
         lock.lock()
         defer { lock.unlock() }
         generation &+= 1
         return generation
     }
 
-    func isCurrent(_ value: UInt64) -> Bool {
+    nonisolated func isCurrent(_ value: UInt64) -> Bool {
         lock.lock()
         defer { lock.unlock() }
         return generation == value
@@ -1240,6 +1240,13 @@ public final class GhosttyTerminalSurfaceView: UIView {
         currentFontSize
     }
 
+    #if DEBUG
+    public var isDisplayLinkActiveForTesting: Bool {
+        displayLink != nil
+    }
+
+    #endif
+
     public func renderedTextForTesting(pointTag: ghostty_point_tag_e = GHOSTTY_POINT_VIEWPORT) -> String? {
         guard let surface else { return nil }
         let selection = ghostty_selection_s(
@@ -1547,12 +1554,13 @@ public final class GhosttyTerminalSurfaceView: UIView {
             cmuxDebugLog("ios.ghostty.pinch.changed target=\(pinchTargetFontSize ?? currentFontSize)")
             #endif
             pinchAccumulatedScale += CGFloat(stepCount) * Self.pinchScaleStep * (delta > 0 ? 1 : -1)
-            startDisplayLink()
-        case .ended, .cancelled:
+            applyPendingPinchFontSizeIfNeeded()
+        case .ended, .cancelled, .failed:
             applyPendingPinchFontSizeIfNeeded()
             #if DEBUG
             cmuxDebugLog("ios.ghostty.pinch.end font=\(currentFontSize)")
             #endif
+            pinchAccumulatedScale = 1
             pinchTargetFontSize = nil
         default:
             break
@@ -1615,7 +1623,6 @@ public final class GhosttyTerminalSurfaceView: UIView {
         }
 
         isApplyingFontSize = true
-        startDisplayLink()
         let direction: TerminalFontZoomDirection = pending.target > appliedFontSize ? .increase : .decrease
         let action = direction.bindingAction(delta: abs(pending.target - appliedFontSize))
         let target = pending.target
@@ -1642,8 +1649,9 @@ public final class GhosttyTerminalSurfaceView: UIView {
                     self.appliedFontSize = target
                     if synchronizeGeometry {
                         self.reportCurrentSurfaceGridSize(surface: surface, reportResize: reportResize)
-                        self.needsDraw = true
                     }
+                    self.needsDraw = false
+                    self.renderSurfaceNow(surface)
                     #if DEBUG
                     cmuxDebugLog("ios.ghostty.fontSize.applied target=\(target) reportResize=\(reportResize ? 1 : 0)")
                     self.onFontZoomAppliedForTesting?(target)
@@ -2591,7 +2599,7 @@ private final class TerminalArrowNubView: UIView {
     private var lastDirection: Direction?
     private let feedbackGenerator = UIImpactFeedbackGenerator(style: .light)
 
-    private enum Direction {
+    private enum Direction: Sendable {
         case up
         case down
         case left
@@ -2631,7 +2639,7 @@ private final class TerminalArrowNubView: UIView {
         fatalError("init(coder:) is not supported")
     }
 
-    deinit {
+    isolated deinit {
         stopRepeat()
     }
 
@@ -2702,7 +2710,9 @@ private final class TerminalArrowNubView: UIView {
 
     private func startRepeat(_ direction: Direction) {
         repeatTimer = Timer.scheduledTimer(withTimeInterval: Self.repeatInterval, repeats: true) { [weak self] _ in
-            self?.fireArrow(direction)
+            Task { @MainActor in
+                self?.fireArrow(direction)
+            }
         }
     }
 
